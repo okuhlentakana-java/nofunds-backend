@@ -13,16 +13,16 @@ public class GlobalConfig {
         return new WebMvcConfigurer() {
             @Override
             public void addCorsMappings(CorsRegistry registry) {
-
                 registry.addMapping("/**")
-                        // ✅ Use allowedOriginPatterns instead of allowedOrigins
                         .allowedOriginPatterns(
                             "http://localhost:5173",
-                            "https://uncurbable-brianne-cruelly.ngrok-free.dev"
+                            "https://uncurbable-brianne-cruelly.ngrok-free.dev",
+                            "https://*.payfast.co.za",
+                            "https://*.payfast.io"
                         )
                         .allowedMethods("GET", "POST", "PUT", "DELETE", "OPTIONS")
                         .allowedHeaders("*")
-                        .allowCredentials(true);
+                        .allowCredentials(false); // ← false when allowing PayFast origins
             }
         };
     }

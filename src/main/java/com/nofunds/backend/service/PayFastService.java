@@ -1,13 +1,18 @@
 package com.nofunds.backend.service;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
-import com.nofunds.backend.model.PaymentRequest;
+
+import com.nofunds.backend.dto.PaymentRequest;
+import com.nofunds.backend.repository.PaymentRepository;
+
 import java.io.UnsupportedEncodingException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.LocalDateTime;
 import java.util.*;
 import java.util.logging.Logger;
 
@@ -37,47 +42,107 @@ public class PayFastService {
     @Value("${payfast.notify.url}")
     private String notifyUrl;
 
-    private static final String SANDBOX_HOST = "https://sandbox.payfast.co.za/eng/process";
-    private static final String LIVE_HOST    = "https://www.payfast.co.za/eng/process";
+    @Autowired
+    private PaymentRepository paymentRepository;
 
-    // ── Build payment payload (EXACT order required by PayFast) ─────────────
+    // ── Build payment payload ─────────────
 
-    public Map<String, Object> buildPaymentPayload(PaymentRequest req) {
-        Map<String, String> fields = new LinkedHashMap<>();
+    // In PayFastService.java — replace buildPaymentPayload with this:
 
-        // 1. Merchant details
-        fields.put("merchant_id",  merchantId);
-        fields.put("merchant_key", merchantKey);
-        fields.put("return_url",   returnUrl);
-        fields.put("cancel_url",   cancelUrl);
-        fields.put("notify_url",   notifyUrl);
+public Map<String, Object> buildOnsiteIdentifier(PaymentRequest req) {
+    Map<String, String> fields = new LinkedHashMap<>();
 
-        // 2. Buyer details (must appear even if empty, to preserve order)
-        fields.put("name_first",   "First Name");
-        fields.put("name_last",    "Last Name");
-        fields.put("email_address", req.getEmail() != null ? req.getEmail().trim() : "");
-        fields.put("cell_number",  req.getPhone() != null ? req.getPhone().trim() : "");
+    // 1. Merchant details
+    fields.put("merchant_id",  merchantId);
+    fields.put("merchant_key", merchantKey);
+    fields.put("return_url",   returnUrl);
+    fields.put("cancel_url",   cancelUrl);
+    fields.put("notify_url",   notifyUrl);
 
-        // 3. Transaction details
-        fields.put("m_payment_id", UUID.randomUUID().toString());
-        fields.put("amount",       String.format(Locale.US, "%.2f", req.getAmount()));
-        fields.put("item_name",    req.getItemName().trim());
+    // 2. Buyer details — omit blanks entirely to avoid signature issues
+    // 2. Buyer details
 
-        // Generate signature using the exact insertion order
-        String signature = generateRedirectSignature(fields);
-        fields.put("signature", signature);
+    // email is REQUIRED for onsite
+    fields.put("email_address", (req.getEmail() != null && !req.getEmail().isBlank())
+        ? req.getEmail().trim()
+        : "noreply@nofunds.co.ls");   // ← fallback placeholder
 
-        log.info("Redirect signature: " + signature);
 
-        Map<String, Object> response = new HashMap<>();
-        response.put("payfast_url", sandbox ? SANDBOX_HOST : LIVE_HOST);
-        response.put("fields",      fields);
-        response.put("payment_id",  fields.get("m_payment_id"));
-        log.info("Final fields map being sent to frontend: " + fields);
-        return response;
+
+    // 3. Transaction details
+    String paymentId = UUID.randomUUID().toString();
+    fields.put("m_payment_id", paymentId);
+    fields.put("amount",       String.format(Locale.US, "%.2f", req.getAmount()));
+    fields.put("item_name",    req.getItemName().trim());
+
+    // 4. Signature
+    String signature = generateRedirectSignature(fields);
+    fields.put("signature", signature);
+
+    log.info("Onsite fields: " + fields);
+    log.info("Onsite signature: " + signature);
+
+    // 5. Build URL-encoded body
+    StringBuilder form = new StringBuilder();
+    for (Map.Entry<String, String> e : fields.entrySet()) {
+        if (form.length() > 0) form.append("&");
+        try {
+            form.append(URLEncoder.encode(e.getKey(), StandardCharsets.UTF_8.name()))
+                .append("=")
+                .append(URLEncoder.encode(e.getValue(), StandardCharsets.UTF_8.name()));
+        } catch (UnsupportedEncodingException ex) {
+            throw new RuntimeException(ex);
+        }
     }
 
-    // ── Redirect signature (insertion order, URL‑encoded, passphrase appended) ─
+    String identifierUrl = sandbox
+        ? "https://sandbox.payfast.co.za/onsite/process"
+        : "https://www.payfast.co.za/onsite/process";
+
+    log.info("Posting to: " + identifierUrl);
+    log.info("POST body: " + form);
+
+    try {
+        java.net.HttpURLConnection conn = (java.net.HttpURLConnection)
+            new java.net.URL(identifierUrl).openConnection();
+        conn.setRequestMethod("POST");
+        conn.setDoOutput(true);
+        conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");
+        conn.setRequestProperty("Accept", "application/json");
+
+        byte[] bodyBytes = form.toString().getBytes(StandardCharsets.UTF_8);
+        conn.setRequestProperty("Content-Length", String.valueOf(bodyBytes.length));
+        conn.getOutputStream().write(bodyBytes);
+
+        int status = conn.getResponseCode();
+        log.info("PayFast response status: " + status);
+
+        // ← KEY FIX: read error stream on non-2xx so we see PayFast's message
+        java.io.InputStream stream = (status >= 200 && status < 300)
+            ? conn.getInputStream()
+            : conn.getErrorStream();
+
+        String body = new String(stream.readAllBytes(), StandardCharsets.UTF_8);
+        log.info("PayFast response body: " + body);
+
+        if (status != 200) {
+            throw new RuntimeException("PayFast returned " + status + ": " + body);
+        }
+
+        // Response is a plain UUID string
+        com.fasterxml.jackson.databind.ObjectMapper mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        com.fasterxml.jackson.databind.JsonNode json = mapper.readTree(body);
+        String uuid = json.get("uuid").asText();
+        Map<String, Object> response = new HashMap<>();
+        response.put("uuid", uuid);
+        response.put("payment_id", paymentId);
+        return response;
+
+    } catch (java.io.IOException e) {
+        log.severe("PayFast onsite request failed: " + e.getMessage());
+        throw new RuntimeException("Could not get PayFast payment identifier: " + e.getMessage(), e);
+    }
+}  // ── Redirect signature (insertion order, URL‑encoded, passphrase appended) ─
 
     private String generateRedirectSignature(Map<String, String> fields) {
         StringBuilder sb = new StringBuilder();
@@ -168,11 +233,17 @@ public class PayFastService {
     }
 
     public void processSuccessfulPayment(Map<String, String> params) {
-        log.info("✅ Payment confirmed — Order: " + params.get("m_payment_id")
-                + " | PF ID: " + params.get("pf_payment_id")
-                + " | Amount: R" + params.get("amount_gross"));
-        // TODO: update DB, activate bundle
-    }
+    String mPaymentId = params.get("m_payment_id");
+    String pfPaymentId = params.get("pf_payment_id");
+
+    paymentRepository.findByMPaymentId(mPaymentId).ifPresent(payment -> {
+        payment.setStatus("COMPLETED");
+        payment.setPfPaymentId(pfPaymentId);
+        payment.setUpdatedAt(LocalDateTime.now());
+        paymentRepository.save(payment);
+        log.info("Payment COMPLETED — m_payment_id: " + mPaymentId + " | pf_payment_id: " + pfPaymentId);
+    });
+}
 
     // ── MD5 ──────────────────────────────────────────────────────────────────
 

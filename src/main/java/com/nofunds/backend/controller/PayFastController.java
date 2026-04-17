@@ -1,13 +1,12 @@
 package com.nofunds.backend.controller;
 
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
-import org.springframework.web.servlet.view.RedirectView;
 
-import com.nofunds.backend.model.PaymentRequest;
+import com.nofunds.backend.dto.PaymentRequest;
 import com.nofunds.backend.service.PayFastService;
+import com.nofunds.backend.service.PaymentService;
 
 import java.util.Map;
 
@@ -17,9 +16,11 @@ public class PayFastController {
 
     @Autowired
     private PayFastService payFastService;
+    @Autowired
+    private PaymentService paymentService;
+    private static final java.util.logging.Logger log =
+    java.util.logging.Logger.getLogger(PayFastController.class.getName());
 
-    @Value("${frontend.url}")
-    private String frontendUrl;
 
     /**
      * Frontend POSTs { itemName, amount, phone, email } here.
@@ -28,7 +29,14 @@ public class PayFastController {
     @PostMapping("/initiate")
     public ResponseEntity<Map<String, Object>> initiatePayment(
             @RequestBody PaymentRequest request) {
-        Map<String, Object> response = payFastService.buildPaymentPayload(request);
+        Map<String, Object> response = payFastService.buildOnsiteIdentifier(request);
+         String mPaymentId = (String) response.get("payment_id");
+    paymentService.saveUserAndPayment(
+            request.getPhone(),
+            request.getItemName(),
+            request.getAmount(),
+            mPaymentId
+    );
         return ResponseEntity.ok(response);
     }
 
@@ -47,30 +55,24 @@ public class PayFastController {
         return ResponseEntity.badRequest().body("Invalid ITN");
     }
 
-    /**
-     * PayFast redirects the USER'S BROWSER here after successful payment.
-     * 302 redirect → React frontend at localhost:5173?payment=success
-     */
-    @GetMapping("/return")
-    public RedirectView paymentReturn(
-            @RequestParam(required = false) String m_payment_id) {
-        String url = frontendUrl + "?payment=success"
-                + (m_payment_id != null ? "&payment_id=" + m_payment_id : "");
-        RedirectView redirect = new RedirectView();
-        redirect.setUrl(url);
-        redirect.setHttp10Compatible(false); // 302 not 301
-        return redirect;
-    }
+/**
+ * For onsite payments: PayFast engine pings this URL internally.
+ * Must return 200 OK — no redirect.
+ */
+@GetMapping("/return")
+public ResponseEntity<String> paymentReturn(
+        @RequestParam(required = false) String m_payment_id) {
+    log.info("PayFast return ping — payment_id: " + m_payment_id);
+    return ResponseEntity.ok("OK");
+}
 
-    /**
-     * PayFast redirects the USER'S BROWSER here on cancel.
-     * 302 redirect → React frontend at localhost:5173?payment=cancelled
-     */
-    @GetMapping("/cancel")
-    public RedirectView paymentCancel() {
-        RedirectView redirect = new RedirectView();
-        redirect.setUrl(frontendUrl + "?payment=cancelled");
-        redirect.setHttp10Compatible(false);
-        return redirect;
-    }
+/**
+ * For onsite payments: PayFast engine pings this URL internally.
+ * Must return 200 OK — no redirect.
+ */
+@GetMapping("/cancel")
+public ResponseEntity<String> paymentCancel() {
+    log.info("PayFast cancel ping");
+    return ResponseEntity.ok("OK");
+}
 }

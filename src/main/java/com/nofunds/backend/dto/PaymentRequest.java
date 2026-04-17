@@ -1,11 +1,10 @@
-package com.nofunds.backend.model;
+package com.nofunds.backend.dto;
 
 public class PaymentRequest {
     private String itemName;
     private double amount;
     private String phone;
-    private String email;   // required for PayFast
-
+    private String email;   
     public String getItemName() { return itemName; }
     public void setItemName(String itemName) { this.itemName = itemName; }
 
